@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Service log</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --bg: #f3f3f1;
+        --card: #ffffff;
+        --ink: #16171a;
+        --ink-2: #63666e;
+        --line: rgb(22 23 26 / 0.1);
+        --accent: #d4380d;
+        --on-accent: #fff;
+        --ease: cubic-bezier(0.16, 1, 0.3, 1);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          color-scheme: dark;
+          --bg: #101114;
+          --card: #1a1c20;
+          --ink: #eef0f4;
+          --ink-2: #9ca1ab;
+          --line: rgb(238 240 244 / 0.1);
+          --accent: #ff6a3d;
+          --on-accent: #101114;
+        }
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font: 400 16px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      header {
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        padding: 18px 40px;
+        background: color-mix(in srgb, var(--bg) 86%, transparent);
+        backdrop-filter: blur(12px);
+        border-bottom: 1px solid var(--line);
+      }
+      header h1 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: -0.01em; }
+      header .search {
+        margin-left: auto;
+        width: 260px;
+        padding: 9px 14px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--card);
+        color: var(--ink);
+        font: inherit;
+        font-size: 14px;
+      }
+      main { max-width: 980px; margin: 0 auto; padding: 40px 40px 120px; }
+      .intro { display: flex; align-items: end; justify-content: space-between; gap: 24px; margin-bottom: 28px; }
+      .intro h2 { margin: 0; font-size: 40px; line-height: 1.05; letter-spacing: -0.035em; font-weight: 650; }
+      .intro p { margin: 8px 0 0; color: var(--ink-2); }
+      button {
+        font: inherit;
+        font-weight: 600;
+        font-size: 15px;
+        border: 0;
+        border-radius: 999px;
+        padding: 12px 20px;
+        cursor: pointer;
+        background: var(--ink);
+        color: var(--bg);
+        transition: transform 180ms var(--ease), background 180ms var(--ease);
+      }
+      button:hover { background: var(--accent); color: var(--on-accent); }
+      button:active { transform: scale(0.97); }
+      .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 18px;
+        padding: 20px;
+        transition: transform 500ms var(--ease), box-shadow 500ms var(--ease);
+      }
+      .card:hover { transform: translateY(-3px); box-shadow: 0 18px 40px -24px rgb(0 0 0 / 0.35); }
+      .card small { color: var(--ink-2); font-size: 13px; }
+      .card h3 { margin: 6px 0 14px; font-size: 19px; letter-spacing: -0.01em; }
+      .bar { height: 6px; border-radius: 6px; background: var(--line); overflow: hidden; }
+      .bar i { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+      .due { display: flex; justify-content: space-between; margin-top: 10px; font-size: 13px; color: var(--ink-2); }
+      .card.new { animation: arrive 900ms var(--ease); }
+      @keyframes arrive { from { opacity: 0; transform: translateY(16px) scale(0.98); } }
+      form {
+        display: grid;
+        grid-template-columns: 1.4fr 1fr auto;
+        gap: 12px;
+        align-items: end;
+        margin-bottom: 24px;
+        padding: 18px;
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 18px;
+      }
+      form[hidden] { display: none; }
+      label { display: grid; gap: 6px; font-size: 13px; color: var(--ink-2); }
+      input {
+        padding: 11px 13px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--bg);
+        color: var(--ink);
+        font: inherit;
+      }
+      input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+      h2.section { margin: 56px 0 14px; font-size: 22px; letter-spacing: -0.02em; }
+      ol { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+      ol li { display: flex; justify-content: space-between; padding: 16px 4px; border-bottom: 1px solid var(--line); }
+      ol li span:last-child { color: var(--ink-2); }
+      .toast {
+        position: fixed;
+        left: 50%;
+        bottom: 32px;
+        transform: translate(-50%, 140%);
+        padding: 12px 18px;
+        border-radius: 999px;
+        background: var(--ink);
+        color: var(--bg);
+        font-weight: 600;
+        font-size: 14px;
+        transition: transform 500ms var(--ease);
+      }
+      .toast.show { transform: translate(-50%, 0); }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Service log</h1>
+      <input class="search" placeholder="Search services" aria-label="Search services" />
+    </header>
+    <main>
+      <section class="intro">
+        <div>
+          <h2>Coming up</h2>
+          <p>What the car needs next, by mileage.</p>
+        </div>
+        <button id="add" type="button">Add service</button>
+      </section>
+
+      <form id="form" hidden>
+        <label>Service <input id="task" autocomplete="off" placeholder="e.g. Coolant change" /></label>
+        <label>Due at (miles) <input id="miles" autocomplete="off" inputmode="numeric" placeholder="e.g. 40,000" /></label>
+        <button type="submit">Save</button>
+      </form>
+
+      <div class="grid" id="grid">
+        <article class="card"><small>Due at 36,000 mi</small><h3>Oil change</h3><div class="bar"><i style="width: 82%"></i></div><div class="due"><span>800 mi left</span><span>82%</span></div></article>
+        <article class="card"><small>Due at 37,500 mi</small><h3>Tyre rotation</h3><div class="bar"><i style="width: 54%"></i></div><div class="due"><span>2,300 mi left</span><span>54%</span></div></article>
+        <article class="card"><small>Due at 45,000 mi</small><h3>Spark plugs</h3><div class="bar"><i style="width: 31%"></i></div><div class="due"><span>9,800 mi left</span><span>31%</span></div></article>
+      </div>
+
+      <h2 class="section">History</h2>
+      <ol>
+        <li><span>Tyre rotation</span><span>30,100 mi</span></li>
+        <li><span>Oil change</span><span>31,000 mi</span></li>
+        <li><span>Cabin air filter</span><span>28,400 mi</span></li>
+        <li><span>Brake pads, front</span><span>26,900 mi</span></li>
+        <li><span>Oil change</span><span>26,000 mi</span></li>
+        <li><span>Wiper blades</span><span>24,750 mi</span></li>
+        <li><span>Tyre rotation</span><span>22,600 mi</span></li>
+        <li><span>Oil change</span><span>21,000 mi</span></li>
+      </ol>
+    </main>
+    <div class="toast" id="toast" role="status">Saved</div>
+
+    <script>
+      const form = document.getElementById('form');
+      const toast = document.getElementById('toast');
+      document.getElementById('add').addEventListener('click', () => {
+        form.hidden = !form.hidden;
+        if (!form.hidden) document.getElementById('task').focus();
+      });
+      form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        const task = document.getElementById('task').value.trim() || 'Service';
+        const miles = document.getElementById('miles').value.trim() || 'soon';
+        const card = document.createElement('article');
+        card.className = 'card new';
+        card.innerHTML = `<small>Due at ${miles} mi</small><h3></h3><div class="bar"><i style="width: 8%"></i></div><div class="due"><span>Just added</span><span>8%</span></div>`;
+        card.querySelector('h3').textContent = task;
+        document.getElementById('grid').prepend(card);
+        form.reset();
+        form.hidden = true;
+        toast.textContent = `Saved ${task}`;
+        toast.classList.add('show');
+        setTimeout(() => toast.classList.remove('show'), 1800);
+      });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,15 @@
+{
+  "url": "./demo",
+  "viewport": [1280, 800],
+  "theme": "light",
+  "output": "hello.mp4",
+  "steps": [
+    { "click": "text=Add service" },
+    { "type": "Brake fluid", "into": "#task" },
+    { "type": "38,500", "into": "#miles" },
+    { "click": "text=Save", "pause": 1200 },
+    { "scroll": "text=History" },
+    { "hover": "text=Cabin air filter" },
+    { "scroll": "top" }
+  ]
+}
