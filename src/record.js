@@ -20,6 +20,7 @@ const SCALE = 2;
  * @property {number} duration
  * @property {{ start: [number, number], moves: import('./path.js').Move[] }} cursor
  * @property {import('./driver.js').TimelineEvent[]} events
+ * @property {{ line: string, t0: number, t1: number }[]} steps  when each step of the script began and ended
  * @property {{ t: number, file: string }[]} frames  JPEGs in the frames folder
  */
 
@@ -74,14 +75,18 @@ export async function record(script, { theme, dir, chrome, onStep }) {
     await cast();
     await sleep(600); // an establishing beat before the first action
 
+    /** @type {{ line: string, t0: number, t1: number }[]} */
+    const steps = [];
     for (const [i, step] of script.steps.entries()) {
       onStep?.(step.line, i + 1, script.steps.length);
+      const started = now();
       await driver.run(step, {
         open: async (url) => {
           await page.goto(absolute(url));
           await cast();
         },
       });
+      steps.push({ line: step.line, t0: started, t1: now() });
     }
     await sleep(1_000); // hold on the result for a moment
     await page.send('Page.stopScreencast');
@@ -105,6 +110,7 @@ export async function record(script, { theme, dir, chrome, onStep }) {
         moves: driver.moves.map((m) => ({ ...m, t0: rel(m.t0), t1: rel(m.t1) })),
       },
       events: driver.events.map((e) => ('t' in e ? { ...e, t: rel(e.t) } : { ...e, t0: rel(e.t0), t1: rel(e.t1) })),
+      steps: steps.map((s) => ({ line: s.line, t0: rel(s.t0), t1: rel(s.t1) })),
       frames: frames.map((f) => ({ t: rel(f.t), file: f.file })),
     };
     await writeFile(join(dir, 'timeline.json'), JSON.stringify(timeline));

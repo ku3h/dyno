@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // @ts-check
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -9,6 +9,7 @@ import { dim, duration, fail, heading, note, ok, size } from '../src/log.js';
 import { record } from '../src/record.js';
 import { render } from '../src/render.js';
 import { loadScript, ScriptError } from '../src/script.js';
+import { makeTrack } from '../src/track.js';
 
 const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 
@@ -25,9 +26,11 @@ const HELP = `
     --theme <light|dark|both>    record in this colour scheme (both makes two videos)
     --size <width>x<height>      the browser's viewport, e.g. 1440x900
     --fps <30|60>                frame rate (default 60)
+    --bitrate <Mbit/s>           video quality: lower makes smaller files (default about 12 at 1080p60)
     --frame <browser|plain|none> the window drawn around the page (default browser)
     --no-zoom                    keep the camera still
-    --poster                     also save a PNG still next to the video
+    --poster                     also save a PNG of the first frame next to the video
+    --timeline                   also save <video>.timeline.json: each step's timing and the camera's zoom
     --keep                       keep the raw capture, for dyno render
     --chrome <path>              record with this Chrome, Chromium, Edge or Brave
     -h, --help                   show this help
@@ -44,9 +47,11 @@ try {
       theme: { type: 'string' },
       size: { type: 'string' },
       fps: { type: 'string' },
+      bitrate: { type: 'string' },
       frame: { type: 'string' },
       zoom: { type: 'boolean' },
       poster: { type: 'boolean' },
+      timeline: { type: 'boolean' },
       keep: { type: 'boolean' },
       chrome: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
@@ -90,6 +95,13 @@ try {
 /** The fps and frame options, checked. */
 function videoOptions(/** @type {{ fps: 30 | 60, frame: 'browser' | 'plain' | 'none' }} */ defaults) {
   let { fps, frame } = defaults;
+  /** @type {number | undefined} bits per second, or undefined for the default */
+  let bitrate;
+  if (values.bitrate) {
+    const mbps = Number(values.bitrate);
+    if (!Number.isFinite(mbps) || mbps < 0.5 || mbps > 50) throw new ScriptError('--bitrate is megabits per second, from 0.5 to 50, e.g. 4.');
+    bitrate = Math.round(mbps * 1e6);
+  }
   if (values.fps) {
     if (values.fps !== '30' && values.fps !== '60') throw new ScriptError('--fps is 30 or 60.');
     fps = values.fps === '30' ? 30 : 60;
@@ -98,7 +110,18 @@ function videoOptions(/** @type {{ fps: 30 | 60, frame: 'browser' | 'plain' | 'n
     if (!['browser', 'plain', 'none'].includes(values.frame)) throw new ScriptError('--frame is browser, plain or none.');
     frame = /** @type {'browser' | 'plain' | 'none'} */ (values.frame);
   }
-  return { fps, frame };
+  return { fps, frame, bitrate };
+}
+
+/**
+ * With --timeline, save what a web page needs to follow the video, next to it.
+ * @param {import('../src/record.js').Timeline} timeline @param {string} output the video's path
+ */
+async function saveTrack(timeline, output) {
+  if (!values.timeline) return;
+  const file = output.replace(/\.mp4$/i, '') + '.timeline.json';
+  await writeFile(file, JSON.stringify(makeTrack(timeline)));
+  ok(shown(file));
 }
 
 /** A live "rendering 42%" line in a terminal; silent otherwise. */
@@ -131,7 +154,7 @@ async function recordCommand() {
     script.viewport = { width: Number(match[1]), height: Number(match[2]) };
   }
   if (values.zoom === false) for (const step of script.steps) if ('zoom' in step) step.zoom = false;
-  const { fps, frame } = videoOptions({ fps: script.fps, frame: script.frame });
+  const { fps, frame, bitrate } = videoOptions({ fps: script.fps, frame: script.frame });
 
   const themes = script.theme === 'both' ? /** @type {const} */ (['light', 'dark']) : [script.theme];
   const base = values.out ? resolve(values.out) : script.output ?? join(dirname(script.file), `${script.name}.mp4`);
@@ -144,11 +167,13 @@ async function recordCommand() {
       const started = Date.now();
       const timeline = await record(script, { theme, dir, chrome: values.chrome, onStep: (line, n, of) => note(`${dim(`${n}/${of}`)} ${line}`) });
       ok(`Captured ${timeline.frames.length} frames over ${duration(timeline.duration)}`);
-      const video = await render({ dir, timeline, output, fps, frame, poster, chrome: values.chrome, onProgress: progress() });
+      await mkdir(dirname(output), { recursive: true });
+      const video = await render({ dir, timeline, output, fps, frame, bitrate, poster, chrome: values.chrome, onProgress: progress() });
       clearLine();
       ok(`Rendered ${video.width}×${video.height} at ${fps} fps in ${duration((Date.now() - started) / 1000)}`);
       ok(`${shown(output)} ${dim(size(video.bytes))}`);
       if (poster) ok(shown(poster));
+      await saveTrack(timeline, output);
       if (values.keep) note(`Capture kept in ${dir} (dyno render ${dir})`);
     } finally {
       if (!values.keep) await rm(dir, { recursive: true, force: true });
@@ -166,15 +191,17 @@ async function renderCommand() {
   } catch {
     throw new ScriptError(`${target} isn't a capture folder (it has no timeline.json). Record with --keep to get one.`);
   }
-  const { fps, frame } = videoOptions({ fps: 60, frame: 'browser' });
+  const { fps, frame, bitrate } = videoOptions({ fps: 60, frame: 'browser' });
   const output = values.out ? resolve(values.out) : resolve(`${basename(dir)}.mp4`);
   const poster = values.poster ? output.replace(/\.mp4$/i, '') + '.png' : null;
   heading(`dyno render ${shown(dir)}`);
   const started = Date.now();
-  const video = await render({ dir, timeline, output, fps, frame, poster, chrome: values.chrome, onProgress: progress() });
+  await mkdir(dirname(output), { recursive: true });
+  const video = await render({ dir, timeline, output, fps, frame, bitrate, poster, chrome: values.chrome, onProgress: progress() });
   clearLine();
   ok(`Rendered ${video.width}×${video.height} at ${fps} fps in ${duration((Date.now() - started) / 1000)}`);
   ok(`${shown(output)} ${dim(size(video.bytes))}`);
   if (poster) ok(shown(poster));
+  await saveTrack(timeline, output);
   console.log('');
 }

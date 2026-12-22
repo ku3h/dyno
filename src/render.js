@@ -37,16 +37,17 @@ export const bitrateFor = ({ width, height }, fps) => Math.round(width * height 
  *   output: string,
  *   fps: 30 | 60,
  *   frame: 'browser' | 'plain' | 'none',
+ *   bitrate?: number,
  *   poster?: string | null,
  *   chrome?: string,
  *   onProgress?: (done: number, total: number) => void,
  * }} options
  */
-export async function render({ dir, timeline, output, fps, frame, poster = null, chrome, onProgress }) {
+export async function render({ dir, timeline, output, fps, frame, bitrate, poster = null, chrome, onProgress }) {
   const size = videoSize(timeline.viewport, frame);
   const job = {
     timeline,
-    output: { ...size, fps, frame, bitrate: bitrateFor(size, fps), cursorSize: 1.45, posterAt: poster ? 0 : null },
+    output: { ...size, fps, frame, bitrate: bitrate ?? bitrateFor(size, fps), cursorSize: 1.45, posterAt: poster ? 0 : null },
   };
 
   const server = await startServer();

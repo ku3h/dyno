@@ -40,6 +40,11 @@ test('records the example app and writes a playable MP4', { skip, timeout: 120_0
       'typing into a field clicks it first',
     );
     assert.deepEqual(timeline.viewport, { width: 800, height: 500, scale: 2 });
+    assert.deepEqual(
+      timeline.steps.map((s) => s.line),
+      ['click text=Add service', 'type "Wipers" into #task'],
+    );
+    for (const s of timeline.steps) assert.ok(s.t0 < s.t1 && s.t1 <= timeline.duration, 'each step has its own time span');
 
     const output = join(dir, 'e2e.mp4');
     const video = await render({ dir, timeline, output, fps: 30, frame: 'browser' });

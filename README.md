@@ -111,12 +111,30 @@ dyno doctor                  check this machine can record
 --theme <light|dark|both>    record in this colour scheme
 --size <width>x<height>      the browser's viewport, e.g. 1440x900
 --fps <30|60>                frame rate (default 60)
+--bitrate <Mbit/s>           video quality: lower makes smaller files (default about 12 at 1080p60)
 --frame <browser|plain|none> the window drawn around the page (default browser)
 --no-zoom                    keep the camera still
 --poster                     also save a PNG of the first frame next to the video
+--timeline                   also save <video>.timeline.json (see below)
 --keep                       keep the raw capture, for dyno render
 --chrome <path>              record with this Chrome, Chromium, Edge or Brave
 ```
+
+### Putting a video on a web page
+
+For the web, a lower bitrate keeps files small: `--bitrate 3` gives a 15-second 1080p video of about 5 MB that still reads well. With `--timeline`, Dyno also saves a small JSON file beside the video, so a page can follow along as it plays:
+
+```json
+{
+  "version": 1,
+  "duration": 13.8,
+  "viewport": { "width": 1280, "height": 800 },
+  "steps": [{ "line": "click text=Add service", "t0": 0.6, "t1": 2.1 }],
+  "camera": { "rate": 30, "zoom": [1, 1, 1.02, 1.08] }
+}
+```
+
+`steps` says when each step of the script ran, in the video's own time, so a page can highlight the step that's playing or jump to one. `camera.zoom` is how far the camera was zoomed in, sampled 30 times a second.
 
 ## How it works
 
