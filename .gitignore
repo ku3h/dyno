@@ -1,0 +1,7 @@
+node_modules/
+.DS_Store
+
+# Recordings made while trying Dyno out.
+/out/
+examples/*.mp4
+examples/*.png
