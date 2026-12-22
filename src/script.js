@@ -34,7 +34,6 @@ import { basename, dirname, extname, resolve } from 'node:path';
 
 const ACTIONS = ['click', 'hover', 'type', 'press', 'scroll', 'wait', 'open', 'move'];
 const OPTIONS = { click: ['zoom', 'pause'], hover: ['zoom', 'pause'], type: ['into', 'delay', 'zoom', 'pause'], press: ['pause'], scroll: ['pause'], wait: ['timeout'], open: [], move: ['pause'] };
-export const DEFAULT_ZOOM = 1.7;
 
 /** A script problem worth showing to the person who wrote it, not a crash. */
 export class ScriptError extends Error {}

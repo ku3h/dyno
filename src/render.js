@@ -1,0 +1,122 @@
+// @ts-check
+import { writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Connection } from './cdp.js';
+import { launch } from './chrome.js';
+import { writeMp4 } from './mp4.js';
+import { Page } from './page.js';
+import { readBody, reply, startServer } from './server.js';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+
+/**
+ * The video's size: 1080p with the window floating on a backdrop, or, with no frame, the page's own shape at
+ * 1920 wide (H.264 wants even dimensions).
+ * @param {{ width: number, height: number }} viewport
+ * @param {'browser' | 'plain' | 'none'} frame
+ */
+export function videoSize(viewport, frame) {
+  if (frame !== 'none') return { width: 1920, height: 1080 };
+  const height = Math.round((1920 * viewport.height) / viewport.width / 2) * 2;
+  return { width: 1920, height };
+}
+
+/**
+ * Bits per second: about 12 Mbit/s for 1080p at 60 fps, which keeps small text crisp after compression.
+ * @param {{ width: number, height: number }} size @param {number} fps
+ */
+export const bitrateFor = ({ width, height }, fps) => Math.round(width * height * fps * 0.096);
+
+/**
+ * Turn a capture (frames and timeline) into the finished MP4. The compositor page draws and encodes every
+ * frame in a headless browser; this collects the encoded samples and writes the file.
+ * @param {{
+ *   dir: string,
+ *   timeline: import('./record.js').Timeline,
+ *   output: string,
+ *   fps: 30 | 60,
+ *   frame: 'browser' | 'plain' | 'none',
+ *   poster?: string | null,
+ *   chrome?: string,
+ *   onProgress?: (done: number, total: number) => void,
+ * }} options
+ */
+export async function render({ dir, timeline, output, fps, frame, poster = null, chrome, onProgress }) {
+  const size = videoSize(timeline.viewport, frame);
+  const job = {
+    timeline,
+    output: { ...size, fps, frame, bitrate: bitrateFor(size, fps), cursorSize: 1.45, posterAt: poster ? 0 : null },
+  };
+
+  const server = await startServer();
+  server.mount('/frames/', join(dir, 'frames'));
+  server.mount('/lib/', HERE);
+  server.mount('/', join(HERE, 'compositor'));
+  server.route('GET', '/job.json', (_req, res) => reply(res, 200, JSON.stringify(job), 'application/json'));
+
+  /** @type {(value: Buffer) => void} */
+  let finish = () => undefined;
+  /** @type {(error: Error) => void} */
+  let abort = () => undefined;
+  /** @type {Promise<Buffer>} */
+  const done = new Promise((resolve, reject) => {
+    finish = resolve;
+    abort = reject;
+  });
+  /** @type {Buffer | null} */
+  let posterBytes = null;
+  server.route('POST', '/progress', async (req, res) => {
+    const { done: n, total } = JSON.parse((await readBody(req)).toString());
+    onProgress?.(n, total);
+    reply(res, 204, '');
+  });
+  server.route('POST', '/poster', async (req, res) => {
+    posterBytes = await readBody(req);
+    reply(res, 204, '');
+  });
+  server.route('POST', '/error', async (req, res) => {
+    abort(new Error(`Rendering failed: ${(await readBody(req)).toString()}`));
+    reply(res, 204, '');
+  });
+  server.route('POST', '/done', async (req, res) => {
+    finish(await readBody(req));
+    reply(res, 204, '');
+  });
+
+  const browser = await launch({ chrome, width: 800, height: 600, scale: 1 });
+  try {
+    const connection = await Connection.open(browser.wsUrl);
+    const page = await Page.open(connection, { width: 800, height: 600, scale: 1 });
+    page.on('Runtime.exceptionThrown', ({ exceptionDetails }) => abort(new Error(`Rendering failed: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`)));
+    await page.send('Page.navigate', { url: `${server.origin}/` });
+    const packed = await done;
+    connection.close();
+
+    const { meta, avcC, samples } = unpack(packed);
+    const parts = writeMp4({ ...size, fps, avcC, samples, colour: meta.colour });
+    await writeFile(output, Buffer.concat(parts));
+    if (poster && posterBytes) await writeFile(poster, posterBytes);
+    return { ...size, frames: samples.length, bytes: parts.reduce((n, p) => n + p.length, 0), codec: meta.codec };
+  } finally {
+    await server.close();
+    await browser.close();
+  }
+}
+
+/**
+ * Read the compositor's package: "DYNO", the JSON header's length, the decoder configuration's length, the
+ * header, the configuration, then every sample back to back.
+ * @param {Buffer} packed
+ */
+export function unpack(packed) {
+  if (packed.length < 12 || packed.readUInt32BE(0) !== 0x44594e4f) throw new Error('The compositor sent back something unexpected.');
+  const metaLength = packed.readUInt32BE(4);
+  const avcCLength = packed.readUInt32BE(8);
+  let at = 12;
+  const meta = JSON.parse(packed.subarray(at, (at += metaLength)).toString());
+  const avcC = packed.subarray(at, (at += avcCLength));
+  const keys = new Set(meta.keys);
+  const samples = meta.sizes.map((/** @type {number} */ size, /** @type {number} */ i) => ({ data: packed.subarray(at, (at += size)), key: keys.has(i) }));
+  return { meta, avcC, samples };
+}
