@@ -2,7 +2,7 @@
 // @ts-check
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { doctor } from '../src/doctor.js';
 import { dim, duration, fail, heading, note, ok, size } from '../src/log.js';
@@ -21,7 +21,7 @@ const HELP = `
     dyno doctor                  check this machine can record
 
   Options
-    -o, --out <file.mp4>         where the video goes (default: the script's "output", or <script>.mp4)
+    -o, --out <file.mp4>         where the video goes (default: the script's "output", or <script>.mp4 beside it)
     --theme <light|dark|both>    record in this colour scheme (both makes two videos)
     --size <width>x<height>      the browser's viewport, e.g. 1440x900
     --fps <30|60>                frame rate (default 60)
@@ -134,7 +134,7 @@ async function recordCommand() {
   const { fps, frame } = videoOptions({ fps: script.fps, frame: script.frame });
 
   const themes = script.theme === 'both' ? /** @type {const} */ (['light', 'dark']) : [script.theme];
-  const base = values.out ? resolve(values.out) : script.output ?? resolve(`${script.name}.mp4`);
+  const base = values.out ? resolve(values.out) : script.output ?? join(dirname(script.file), `${script.name}.mp4`);
   for (const theme of themes) {
     const output = themes.length > 1 ? base.replace(/(\.mp4)?$/i, `-${theme}.mp4`) : base;
     const poster = values.poster ? output.replace(/\.mp4$/i, '') + '.png' : null;
