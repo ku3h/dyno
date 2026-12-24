@@ -4,12 +4,14 @@
 // DYNO_SKIP_E2E=1), like the end-to-end test.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { request } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { parseScript, ScriptError } from '../src/script.js';
+import { startServer } from '../src/server.js';
 
 const BIN = resolve(import.meta.dirname, '../bin/dyno.js');
 const here = resolve(import.meta.dirname, '../examples/test.json');
@@ -114,4 +116,68 @@ test('--size has the same limits as a script\'s viewport', async () => {
     assert.match(run.output, /--size/, `--size ${size}: ${run.output}`);
   }
   assert.match((await dyno(['record', hello, '--size', '1440x900'], env)).output, /no browser/);
+});
+
+/** One raw request, sent exactly as written (no URL clean-up on the way). */
+function send(/** @type {string} */ origin, /** @type {string} */ path, /** @type {{ method?: string, headers?: Record<string, string> }} */ options = {}) {
+  const { hostname, port } = new URL(origin);
+  return new Promise((done, fail) => {
+    const req = request({ hostname, port, path, method: options.method ?? 'GET', headers: options.headers ?? {} }, (res) => {
+      let body = '';
+      res.setEncoding('latin1');
+      res.on('data', (chunk) => (body += chunk));
+      res.on('end', () => done({ status: res.statusCode ?? 0, body }));
+    });
+    req.on('error', fail);
+    req.end(options.method === 'POST' ? 'posted' : undefined);
+  });
+}
+
+test('the local server serves only its own folder, to its own pages', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dyno-serve-'));
+  const site = join(dir, 'site');
+  await mkdir(join(site, 'sub'), { recursive: true });
+  await mkdir(join(site, '.git'));
+  await mkdir(join(site, '.well-known'));
+  await writeFile(join(site, 'index.html'), 'home');
+  await writeFile(join(site, 'sub', 'page.html'), 'page');
+  await writeFile(join(site, '.env'), 'SECRET=1');
+  await writeFile(join(site, '.git', 'config'), 'SECRET');
+  await writeFile(join(site, '.well-known', 'security.txt'), 'contact');
+  await writeFile(join(dir, 'outside.txt'), 'SECRET');
+  const server = await startServer();
+  server.mount('/', site);
+  let posted = 0;
+  server.route('POST', '/done', (_req, res) => {
+    posted++;
+    res.writeHead(204).end();
+  });
+  const get = (/** @type {string} */ path, /** @type {Record<string, string>} */ headers = {}) => /** @type {Promise<{ status: number, body: string }>} */ (send(server.origin, path, { headers }));
+  try {
+    assert.deepEqual(await get('/'), { status: 200, body: 'home' });
+    assert.deepEqual(await get('/sub/page.html'), { status: 200, body: 'page' });
+    assert.deepEqual(await get('/.well-known/security.txt'), { status: 200, body: 'contact' });
+    const climbs = ['/../outside.txt', '/%2e%2e/outside.txt', '/..%2foutside.txt', '/sub/..%2f..%2foutside.txt', '/%2e%2e%2foutside.txt', '/..\\outside.txt', '/sub/%5c..%5c..%5coutside.txt'];
+    const hidden = ['/.env', '/.git/config', '/sub/../.env', '/%2eenv', '/.git/', '/sub/%2e%2e/.env'];
+    for (const path of [...climbs, ...hidden]) {
+      const res = await get(path);
+      assert.equal(res.status, 404, `${path} gave ${res.status}`);
+      assert.doesNotMatch(res.body, /SECRET/, path);
+    }
+    for (const path of ['/%E0%A4%A', '/%', '/%zz']) assert.equal((await get(path)).status, 400, path);
+    for (const path of ['/%00', '/index.html%00.png']) assert.equal((await get(path)).status, 404, path);
+
+    // A page in another browser, or one reached through a DNS name that points here, is not Dyno's page.
+    assert.equal((await get('/', { host: 'evil.example' })).status, 403);
+    assert.equal((await get('/', { host: `evil.example:${new URL(server.origin).port}` })).status, 403);
+    const post = (/** @type {Record<string, string>} */ headers) => /** @type {Promise<{ status: number }>} */ (send(server.origin, '/done', { method: 'POST', headers }));
+    assert.equal((await post({ origin: 'https://evil.example' })).status, 403);
+    assert.equal((await post({ origin: 'null' })).status, 403);
+    assert.equal(posted, 0, 'nothing from another site reached the handler');
+    assert.equal((await post({ origin: server.origin })).status, 204);
+    assert.equal(posted, 1);
+  } finally {
+    await server.close();
+    await rm(dir, { recursive: true, force: true });
+  }
 });

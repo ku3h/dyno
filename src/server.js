@@ -38,25 +38,42 @@ const TYPES = {
  * A small local web server on 127.0.0.1. That address counts as a secure origin, which WebCodecs (the video
  * encoder) needs. It serves folders under URL prefixes and takes extra routes, such as one for the compositor
  * to post the finished video back.
+ *
+ * It answers only Dyno's own pages. Any program on the machine can reach 127.0.0.1, and so can a page open in
+ * your everyday browser: without the checks, one could post its own video in place of yours, or read your
+ * site's files through a DNS name pointed at 127.0.0.1.
  */
 export async function startServer() {
   /** @type {{ prefix: string, dir: string }[]} */
   const mounts = [];
   /** @type {Map<string, Handler>} */
   const routes = new Map();
+  let host = '';
+  let origin = '';
 
   const server = createServer(async (req, res) => {
     try {
-      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      // Browsers always send the address they asked for, and the page's origin with a POST. A page from
+      // anywhere else, or one reached through another name for this address, is turned away.
+      if (req.headers.host !== host || (req.headers.origin !== undefined && req.headers.origin !== origin)) return reply(res, 403, 'Forbidden');
+      const url = new URL(req.url ?? '/', origin);
       const route = routes.get(`${req.method} ${url.pathname}`);
       if (route) return void (await route(req, res));
       if (req.method !== 'GET' && req.method !== 'HEAD') return reply(res, 405, 'Method not allowed');
       for (const { prefix, dir } of mounts) {
         if (!url.pathname.startsWith(prefix)) continue;
-        let rel = decodeURIComponent(url.pathname.slice(prefix.length));
+        let rel;
+        try {
+          rel = decodeURIComponent(url.pathname.slice(prefix.length));
+        } catch {
+          return reply(res, 400, 'Bad request');
+        }
         if (rel === '' || rel.endsWith('/')) rel += 'index.html';
         // normalize() on a rooted path drops any "..", so a request can't climb out of the folder.
-        const file = join(dir, normalize(`/${rel}`));
+        const path = normalize(`/${rel}`);
+        // Hidden files and folders (.env, .git) are no part of a site, so they're never served.
+        if (rel.includes('\0') || path.split(/[\\/]/).some((part) => part.startsWith('.') && part !== '.well-known')) return reply(res, 404, 'Not found');
+        const file = join(dir, path);
         const info = await stat(file).catch(() => null);
         if (!info) continue;
         if (info.isDirectory()) {
@@ -80,9 +97,11 @@ export async function startServer() {
   await new Promise((done) => server.listen(0, '127.0.0.1', () => done(undefined)));
   const address = server.address();
   const port = typeof address === 'object' && address ? address.port : 0;
+  host = `127.0.0.1:${port}`;
+  origin = `http://${host}`;
 
   return {
-    origin: `http://127.0.0.1:${port}`,
+    origin,
     /**
      * Serve a folder under a URL prefix ('/' for the whole site).
      * @param {string} prefix
