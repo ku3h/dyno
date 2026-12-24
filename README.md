@@ -73,27 +73,27 @@ A script is a JSON file: where to start, and a list of steps.
 | `viewport` | `[1440, 900]` | The browser's size in CSS pixels. |
 | `theme` | `"light"` | `"light"`, `"dark"` or `"both"`. Sets the page's `prefers-color-scheme`; `"both"` makes two videos. |
 | `fps` | `60` | `30` or `60`. |
-| `output` | `<script name>.mp4` | Where the video goes, relative to the script. Without it, the video is named after the script and saved beside it. |
+| `output` | `<script name>.mp4` | Where the video goes: an `.mp4` in the script's folder or one inside it. Without it, the video is named after the script and saved beside it. To save it anywhere else, use `-o`. |
 | `ready` | | An element to wait for before recording starts, e.g. `".hero"`. |
-| `delay` | `300` | Milliseconds to wait once the page has loaded. |
+| `delay` | `300` | Milliseconds to wait once the page has loaded, up to 60 000. |
 | `zoom` | `true` | The camera: `true` (1.7×), `false` (stay wide) or an amount from 1 to 3. Steps can set their own. |
 | `frame` | `"browser"` | `"browser"` (a window with an address bar), `"plain"` (a window) or `"none"` (just the page). |
 | `address` | the site's host | The text in the address bar. |
 
 ### Steps
 
-Each step does one thing. Most take a `pause`: milliseconds to wait afterwards.
+Each step does one thing. Most take a `pause`: milliseconds to wait afterwards, up to 60 000.
 
 | Step | Example | What it does |
 | --- | --- | --- |
 | `click` | `{ "click": "text=Save" }` | Moves to the element and clicks it. Takes `zoom` and `pause` (600). |
 | `hover` | `{ "hover": ".card" }` | Moves to the element and rests there. Takes `zoom` and `pause` (700). |
 | `type` | `{ "type": "Brake fluid", "into": "#task" }` | Clicks into the field (if `into` is given) and types at a human pace. Takes `into`, `delay` (65 ms a key), `zoom` and `pause` (500). |
-| `press` | `{ "press": "Meta+K" }` | Presses a key or shortcut: `Enter`, `Tab`, `Escape`, arrows, letters, with `Meta`, `Ctrl`, `Alt` or `Shift`. Takes `pause` (400). |
+| `press` | `{ "press": "Meta+K" }` | Presses a key or shortcut: `Enter`, `Tab`, `Escape`, arrows, letters, with `Meta`, `Ctrl`, `Alt` or `Shift`. A `+` on its own, or at the end (`Meta++`), is the plus key. Takes `pause` (400). |
 | `scroll` | `{ "scroll": 600 }` | Scrolls smoothly by pixels (negative goes up), to `"top"` or `"bottom"`, or until an element is in view. Takes `pause` (300). |
-| `wait` | `{ "wait": "text=Done" }` | Waits a number of milliseconds, or until an element appears. Takes `timeout` (10 000). |
-| `open` | `{ "open": "/settings" }` | Goes to another page, on the same site or anywhere. |
-| `move` | `{ "move": [720, 450] }` | Moves the cursor to a point on the page. Takes `pause` (300). |
+| `wait` | `{ "wait": "text=Done" }` | Waits a number of milliseconds (up to 60 000), or until an element appears. Takes `timeout` (10 000, up to 600 000). |
+| `open` | `{ "open": "/settings" }` | Goes to another page, on the same site or anywhere on the web (http or https). |
+| `move` | `{ "move": [720, 450] }` | Moves the cursor to a point inside the viewport. Takes `pause` (300). |
 
 ### Pointing at elements
 
@@ -101,6 +101,22 @@ Each step does one thing. Most take a `pause`: milliseconds to wait afterwards.
 - Anything else is a CSS selector: `#email`, `button[type=submit]`, `.card:nth-child(2)`.
 
 Dyno waits up to 5 seconds for an element to appear and scrolls it into view before using it. If a step goes wrong, the message says which step and why, and suggests the fix for a likely typo.
+
+### What a script can't do
+
+A script is plain JSON, so it's fine to run one from someone else's repo. It can't reach past the demo:
+
+- **Write over your files.** `output` is an `.mp4` in the script's folder or one inside it. Only `-o`, which you type yourself, saves anywhere else.
+- **Put your files in the video.** `open` goes to web pages only, never `file:` or `javascript:` links. `url` can't serve your whole disk or home folder, and hidden files like `.env` and `.git` are never served.
+- **Mess with your terminal.** Escape codes in a script, a page or an error are dropped before anything is printed.
+
+And while it records:
+
+- **Only Dyno's own pages can use its local server.** A page open in your everyday browser can't send its own video in place of yours, or read your site's files.
+- **Nothing hangs forever.** Dialogs are answered with OK, and if the browser stops answering for a minute (a page stuck in a loop), the recording ends with a message.
+- **Stopped part way, it cleans up.** Ctrl-C or a kill quits the browser and deletes the temporary frames and profile, and a half-written video never replaces the last good one.
+
+Each of these has a test that tries to break it, in [test/hostile.test.js](test/hostile.test.js).
 
 ## Command line
 
@@ -164,7 +180,7 @@ Run the tests with `npm test`. One of them records and renders a real clip, and 
 
 - Chrome-family browsers only: Dyno relies on the DevTools protocol and WebCodecs.
 - Video only, as H.264 MP4. No audio yet.
-- One tab: new windows and pop-ups aren't followed.
+- One tab: new windows and pop-ups aren't followed, and dialogs don't show in the video (Dyno presses OK).
 - The finished video is held in memory until it's written, so Dyno suits demos of a few minutes rather than hours.
 - Sites that block headless browsers won't record.
 
