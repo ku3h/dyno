@@ -32,8 +32,16 @@ const u16 = (n) => {
 };
 /** @param {number} n */
 const u32 = (n) => {
+  // Wrapping a bigger number round would write a file that looks fine and plays wrong.
+  if (!Number.isInteger(n) || n < 0 || n > 0xffffffff) throw new RangeError(`${n} doesn't fit in the MP4's 32 bits`);
   const b = Buffer.alloc(4);
-  b.writeUInt32BE(n >>> 0);
+  b.writeUInt32BE(n);
+  return b;
+};
+/** @param {number} n */
+const u64 = (n) => {
+  const b = Buffer.alloc(8);
+  b.writeBigUInt64BE(BigInt(n));
   return b;
 };
 /** @param {number} n */
@@ -78,7 +86,6 @@ export function writeMp4({ width, height, fps, avcC, samples, colour }) {
   const mediaDuration = count * 1000;
   const movieDuration = Math.round((count * 1000) / fps); // in mvhd's 1 kHz timescale
   const dataSize = samples.reduce((n, s) => n + s.data.length, 0);
-  if (dataSize + 8 > 0xffffffff) throw new Error('The video is over 4 GB; record a shorter script.');
 
   const ftyp = box('ftyp', Buffer.from('isom', 'latin1'), u32(0x200), Buffer.from('isomiso2avc1mp41', 'latin1'));
 
@@ -132,8 +139,13 @@ export function writeMp4({ width, height, fps, avcC, samples, colour }) {
     const mdia = box('mdia', mdhd, hdlr, minf);
     return box('moov', mvhd, box('trak', tkhd, mdia));
   };
+  // Past 4 GB (11 minutes at the highest bitrate) the mdat's size needs the 64-bit form: a size of 1, then the
+  // real size in the 8 bytes after the type.
+  const mdat =
+    dataSize + 8 > 0xffffffff
+      ? Buffer.concat([u32(1), Buffer.from('mdat', 'latin1'), u64(dataSize + 16)])
+      : Buffer.concat([u32(dataSize + 8), Buffer.from('mdat', 'latin1')]);
   // The moov's size doesn't depend on the offset's value, so measure it once, then write it for real.
-  const offset = ftyp.length + moov(0).length + 8;
-  const mdat = Buffer.concat([u32(dataSize + 8), Buffer.from('mdat', 'latin1')]);
+  const offset = ftyp.length + moov(0).length + mdat.length;
   return [ftyp, moov(offset), mdat, ...samples.map((s) => Buffer.from(s.data.buffer, s.data.byteOffset, s.data.byteLength))];
 }

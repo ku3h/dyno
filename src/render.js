@@ -136,3 +136,30 @@ export function unpack(packed) {
   return { meta, avcC, samples };
 }
 
+/** The longest capture Dyno renders, in seconds. A longer one comes from a damaged file, not a recording. */
+const LONGEST = 2 * 60 * 60;
+
+/**
+ * Check a capture's timeline before rendering it. A damaged or edited timeline.json could otherwise fail in
+ * confusing ways, or claim to last a billion seconds and keep the renderer busy for good.
+ * @param {any} timeline
+ */
+export function checkCapture(timeline) {
+  const problem = (/** @type {string} */ what) => new Error(`The capture's timeline.json ${what}. Record it again with --keep to get a new one.`);
+  const finite = (/** @type {unknown} */ n) => typeof n === 'number' && Number.isFinite(n);
+  if (!timeline || typeof timeline !== 'object' || Array.isArray(timeline)) throw problem("isn't a timeline");
+  if (timeline.version !== 1) throw problem(`is version ${JSON.stringify(timeline.version)}, and this Dyno reads version 1`);
+  const { width, height, scale } = timeline.viewport ?? {};
+  const pixels = (/** @type {unknown} */ n) => Number.isInteger(n) && /** @type {number} */ (n) >= 320 && /** @type {number} */ (n) <= 3840;
+  if (!pixels(width) || !pixels(height) || !Number.isInteger(scale) || scale < 1 || scale > 4) throw problem('has a viewport no recording makes');
+  if (!finite(timeline.duration) || timeline.duration <= 0 || timeline.duration > LONGEST) throw problem(`says it lasts ${timeline.duration} s; a capture lasts up to two hours`);
+  if (typeof timeline.address !== 'string' || typeof timeline.title !== 'string') throw problem('is missing the address or the title');
+  if (!Array.isArray(timeline.frames) || timeline.frames.length === 0) throw problem('lists no frames');
+  for (const frame of timeline.frames) {
+    // Frames are named by number, so a name can't point outside the capture's frames folder.
+    if (!finite(frame?.t) || frame.t < 0 || typeof frame.file !== 'string' || !/^\d{6,}\.jpg$/.test(frame.file)) throw problem('lists a frame no recording makes');
+  }
+  const start = timeline.cursor?.start;
+  if (!Array.isArray(start) || start.length !== 2 || !start.every(finite) || !Array.isArray(timeline.cursor.moves)) throw problem("is missing the cursor's path");
+  if (!Array.isArray(timeline.events) || !Array.isArray(timeline.steps)) throw problem('is missing its events or steps');
+}

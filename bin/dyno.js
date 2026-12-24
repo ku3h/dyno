@@ -9,7 +9,7 @@ import { onStop } from '../src/cleanup.js';
 import { doctor } from '../src/doctor.js';
 import { dim, duration, fail, heading, note, ok, printable, size } from '../src/log.js';
 import { record } from '../src/record.js';
-import { render } from '../src/render.js';
+import { checkCapture, render } from '../src/render.js';
 import { loadScript, parseViewport, ScriptError } from '../src/script.js';
 import { makeTrack } from '../src/track.js';
 
@@ -201,6 +201,11 @@ async function renderCommand() {
     timeline = JSON.parse(await readFile(join(dir, 'timeline.json'), 'utf8'));
   } catch {
     throw new ScriptError(`${target} isn't a capture folder (it has no timeline.json). Record with --keep to get one.`);
+  }
+  try {
+    checkCapture(timeline);
+  } catch (error) {
+    throw new ScriptError(error instanceof Error ? error.message : String(error));
   }
   const { fps, frame, bitrate } = videoOptions({ fps: 60, frame: 'browser' });
   const output = values.out ? resolve(values.out) : resolve(`${basename(dir)}.mp4`);

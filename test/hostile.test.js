@@ -13,9 +13,12 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { Connection } from '../src/cdp.js';
 import { findChrome } from '../src/chrome.js';
+import { writeMp4 } from '../src/mp4.js';
 import { record } from '../src/record.js';
+import { checkCapture } from '../src/render.js';
 import { parseScript, ScriptError } from '../src/script.js';
 import { startServer } from '../src/server.js';
+import { boxes, find } from './helpers/mp4-reader.js';
 
 const BIN = resolve(import.meta.dirname, '../bin/dyno.js');
 const here = resolve(import.meta.dirname, '../examples/test.json');
@@ -198,6 +201,72 @@ test('gives up on a browser that stops answering, instead of waiting forever', a
   const silent = { addEventListener() {}, send() {}, close() {} };
   const connection = new Connection(/** @type {any} */ (silent), { timeout: 50 });
   await assert.rejects(connection.send('Runtime.evaluate', {}), /didn't answer Runtime\.evaluate/);
+});
+
+test('writes the 64-bit size a video over 4 GB needs', () => {
+  const avcC = new Uint8Array([1, 0x64, 0x00, 0x2a, 0xff, 0xe1, 0x00, 0x04, 0x67, 0x64, 0x00, 0x2a, 0x01, 0x00, 0x02, 0x68, 0xee]);
+  // The same megabyte stands in for every sample, so the test holds 1 MB, not 4.
+  const chunk = new Uint8Array(1 << 20);
+  const count = 4100;
+  const samples = Array.from({ length: count }, (_, i) => ({ data: chunk, key: i === 0 }));
+  const parts = writeMp4({ width: 1920, height: 1080, fps: 60, avcC, samples });
+  const [ftyp, moov, mdat] = parts;
+  const data = count * chunk.length;
+  assert.ok(data > 2 ** 32);
+  assert.equal(mdat.length, 16, 'a 16-byte header');
+  assert.equal(mdat.readUInt32BE(0), 1, 'size 1: the real size follows in 64 bits');
+  assert.equal(mdat.toString('latin1', 4, 8), 'mdat');
+  assert.equal(Number(mdat.readBigUInt64BE(8)), data + 16);
+  const stco = find(boxes(Buffer.concat([ftyp, moov])), 'moov/trak/mdia/minf/stbl/stco').body;
+  assert.equal(stco.readUInt32BE(8), ftyp.length + moov.length + 16, 'the chunk offset points past the longer header');
+  assert.equal(
+    parts.reduce((n, p) => n + p.length, 0),
+    ftyp.length + moov.length + 16 + data,
+  );
+});
+
+test('refuses a damaged capture instead of rendering it forever', async () => {
+  const good = {
+    version: 1,
+    address: 'localhost',
+    title: 'Demo',
+    viewport: { width: 800, height: 500, scale: 2 },
+    theme: 'light',
+    duration: 3.5,
+    cursor: { start: [400, 250], moves: [] },
+    events: [],
+    steps: [],
+    frames: [{ t: 0, file: '000000.jpg' }],
+  };
+  assert.doesNotThrow(() => checkCapture(good));
+  const damaged = [
+    {},
+    null,
+    [],
+    { ...good, version: 2 },
+    { ...good, duration: HUGE },
+    { ...good, duration: 1e9 },
+    { ...good, duration: -1 },
+    { ...good, viewport: { width: 0, height: 500, scale: 2 } },
+    { ...good, viewport: { width: 800, height: 500, scale: 1e6 } },
+    { ...good, frames: [] },
+    { ...good, frames: [{ t: 0, file: '../../etc/passwd' }] },
+    { ...good, frames: [{ t: HUGE, file: '000000.jpg' }] },
+    { ...good, cursor: null },
+    { ...good, events: 'none' },
+    { ...good, title: 42 },
+  ];
+  for (const timeline of damaged) assert.throws(() => checkCapture(timeline), /capture/, JSON.stringify(timeline));
+
+  const dir = await mkdtemp(join(tmpdir(), 'dyno-capture-test-'));
+  try {
+    await writeFile(join(dir, 'timeline.json'), JSON.stringify({ ...good, duration: 1e9 }));
+    const run = await dyno(['render', dir, '-o', join(dir, 'out.mp4')], { DYNO_CHROME: join(tmpdir(), 'no-such-browser') });
+    assert.equal(run.code, 1);
+    assert.match(run.output, /capture/, run.output);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 /** A small site for the browser tests. @param {Record<string, string>} files */
