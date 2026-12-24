@@ -1,4 +1,5 @@
 // @ts-check
+import { parseKey } from './keys.js';
 import { sleep } from './page.js';
 import { bendFor, minimumJerk, moveDuration, pointOnMove } from './path.js';
 
@@ -71,25 +72,6 @@ function jumpTo(selector) {
   el?.scrollIntoView({ block: 'center', behavior: 'instant' });
 }
 
-/** @type {Record<string, { code: string, keyCode: number, key?: string, text?: string }>} */
-const KEYS = {
-  Enter: { code: 'Enter', keyCode: 13, text: '\r' },
-  Tab: { code: 'Tab', keyCode: 9 },
-  Escape: { code: 'Escape', keyCode: 27 },
-  Backspace: { code: 'Backspace', keyCode: 8 },
-  Delete: { code: 'Delete', keyCode: 46 },
-  Space: { code: 'Space', keyCode: 32, key: ' ', text: ' ' },
-  ArrowUp: { code: 'ArrowUp', keyCode: 38 },
-  ArrowDown: { code: 'ArrowDown', keyCode: 40 },
-  ArrowLeft: { code: 'ArrowLeft', keyCode: 37 },
-  ArrowRight: { code: 'ArrowRight', keyCode: 39 },
-  Home: { code: 'Home', keyCode: 36 },
-  End: { code: 'End', keyCode: 35 },
-  PageUp: { code: 'PageUp', keyCode: 33 },
-  PageDown: { code: 'PageDown', keyCode: 34 },
-};
-/** @type {Record<string, number>} */
-const MODIFIERS = { alt: 1, option: 1, control: 2, ctrl: 2, meta: 4, cmd: 4, command: 4, shift: 8 };
 
 /**
  * Plays steps with real mouse and keyboard input, the way a person would: the cursor travels on curved paths,
@@ -252,22 +234,7 @@ export class Driver {
 
   /** @param {{ key: string, pause: number }} step */
   async press({ key, pause }) {
-    const parts = key.split('+');
-    const name = parts.pop() ?? '';
-    let modifiers = 0;
-    for (const part of parts) {
-      const bit = MODIFIERS[part.toLowerCase()];
-      if (!bit) throw new Error(`Unknown modifier "${part}" in "${key}". Use Shift, Control, Alt or Meta.`);
-      modifiers |= bit;
-    }
-    const known = KEYS[name];
-    const single = name.length === 1 ? name : null;
-    if (!known && !single) throw new Error(`Unknown key "${name}". Use a single character or one of: ${Object.keys(KEYS).join(', ')}.`);
-    const code = known?.code ?? (single && /[a-z]/i.test(single) ? `Key${single.toUpperCase()}` : '');
-    const keyCode = known?.keyCode ?? (single ? single.toUpperCase().charCodeAt(0) : 0);
-    const keyName = known?.key ?? name;
-    // Text is only typed for unmodified (or shifted) keys; shortcuts like Meta+K send no text.
-    const text = modifiers & ~8 ? undefined : known?.text ?? single ?? undefined;
+    const { key: keyName, code, keyCode, modifiers, text } = parseKey(key);
     const base = { key: keyName, code, modifiers, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode };
     await this.page.send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...base, text, unmodifiedText: text });
     await sleep(60);

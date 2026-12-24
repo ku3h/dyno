@@ -1,6 +1,9 @@
 // @ts-check
 import { readFile, stat } from 'node:fs/promises';
-import { basename, dirname, extname, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, dirname, extname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
+import { parseKey } from './keys.js';
+import { printable } from './log.js';
 
 /**
  * @typedef {false | true | number} Zoom  false: keep the camera still; true: zoom by the default amount; a number: that zoom
@@ -33,6 +36,8 @@ import { basename, dirname, extname, resolve } from 'node:path';
  */
 
 const ACTIONS = ['click', 'hover', 'type', 'press', 'scroll', 'wait', 'open', 'move'];
+/** The longest wait, pause or delay a script can ask for, in ms. A longer one is almost surely a typo. */
+const MINUTE = 60_000;
 const OPTIONS = { click: ['zoom', 'pause'], hover: ['zoom', 'pause'], type: ['into', 'delay', 'zoom', 'pause'], press: ['pause'], scroll: ['pause'], wait: ['timeout'], open: [], move: ['pause'] };
 
 /** A script problem worth showing to the person who wrote it, not a crash. */
@@ -49,13 +54,13 @@ export async function loadScript(file) {
   try {
     text = await readFile(path, 'utf8');
   } catch {
-    throw new ScriptError(`Can't read ${file}.`);
+    throw new ScriptError(`Can't read ${printable(file)}.`);
   }
   let raw;
   try {
     raw = JSON.parse(text);
   } catch (error) {
-    throw new ScriptError(`${file} isn't valid JSON: ${error instanceof Error ? error.message : error}`);
+    throw new ScriptError(`${printable(file)} isn't valid JSON: ${error instanceof Error ? error.message : error}`);
   }
   return parseScript(raw, path);
 }
@@ -70,7 +75,7 @@ export async function parseScript(raw, path) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new ScriptError('A script is a JSON object with a "url" and a list of "steps".');
   const known = ['url', 'viewport', 'theme', 'fps', 'output', 'ready', 'delay', 'zoom', 'frame', 'address', 'steps'];
   for (const key of Object.keys(raw)) {
-    if (!known.includes(key)) throw new ScriptError(`Unknown setting "${key}"${hint(key, known)}.`);
+    if (!known.includes(key)) throw new ScriptError(`Unknown setting "${printable(key)}"${hint(key, known)}.`);
   }
   if (typeof raw.url !== 'string' || !raw.url.trim()) throw new ScriptError('The script needs a "url": a web address, or a path to a local folder or HTML file.');
 
@@ -85,8 +90,10 @@ export async function parseScript(raw, path) {
     // A local folder or file: Dyno serves it, so the page gets a real origin (fonts, fetch and modules all work).
     const target = resolve(here, url);
     const info = await stat(target).catch(() => null);
-    if (!info) throw new ScriptError(`"url" points at ${target}, which doesn't exist.`);
+    if (!info) throw new ScriptError(`"url" points at ${printable(target)}, which doesn't exist.`);
     root = info.isDirectory() ? target : dirname(target);
+    // Everything in the folder can be opened and recorded, so never the whole disk or home folder.
+    if (root === parse(root).root || root === homedir()) throw new ScriptError(`"url" would serve all of ${root}. Point it at the site's own folder.`);
     url = info.isDirectory() ? '/' : `/${basename(target)}`;
     address = 'localhost';
   }
@@ -105,11 +112,11 @@ export async function parseScript(raw, path) {
   const zoom = parseZoom(raw.zoom ?? true, 'zoom');
   if (raw.ready !== undefined && typeof raw.ready !== 'string') throw new ScriptError('"ready" is a selector to wait for before recording, e.g. ".hero".');
   const delay = raw.delay ?? 300;
-  if (typeof delay !== 'number' || delay < 0) throw new ScriptError('"delay" is milliseconds to wait before recording starts.');
-  if (raw.output !== undefined && typeof raw.output !== 'string') throw new ScriptError('"output" is a file name, e.g. "demo.mp4".');
+  if (!isMs(delay, MINUTE)) throw new ScriptError('"delay" is milliseconds to wait before recording starts, up to 60000 (a minute).');
+  const output = raw.output === undefined ? null : parseOutput(raw.output, here);
 
   if (!Array.isArray(raw.steps) || raw.steps.length === 0) throw new ScriptError('"steps" is a list of actions, e.g. [{ "click": "text=Sign in" }].');
-  const steps = raw.steps.map((/** @type {any} */ step, /** @type {number} */ i) => parseStep(step, i + 1, zoom));
+  const steps = raw.steps.map((/** @type {any} */ step, /** @type {number} */ i) => parseStep(step, i + 1, zoom, viewport));
 
   return {
     file: path,
@@ -120,7 +127,7 @@ export async function parseScript(raw, path) {
     viewport,
     theme,
     fps,
-    output: raw.output ? resolve(here, raw.output) : null,
+    output,
     ready: raw.ready ?? null,
     delay,
     zoom,
@@ -129,8 +136,28 @@ export async function parseScript(raw, path) {
   };
 }
 
+/**
+ * A number of milliseconds: a real number from 0 to `max` (JSON reads 1e400 as Infinity, which is no wait at all).
+ * @param {unknown} value @param {number} max
+ */
+const isMs = (value, max) => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= max;
+
+/**
+ * Where a script's video goes: an .mp4 in the script's folder, or one inside it. A script from someone else
+ * shouldn't be able to write over any other file (the person running dyno can still pick anywhere with -o).
+ * @param {unknown} value @param {string} here the script's folder
+ */
+function parseOutput(value, here) {
+  const problem = '"output" is a file name for the video, e.g. "demo.mp4", in the script\'s folder or one inside it. To save it anywhere else, use -o.';
+  if (typeof value !== 'string' || !/\.mp4$/i.test(value) || isAbsolute(value)) throw new ScriptError(problem);
+  const output = resolve(here, value);
+  const inside = relative(here, output);
+  if (!inside || inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) throw new ScriptError(problem);
+  return output;
+}
+
 /** @param {any} value */
-function parseViewport(value) {
+export function parseViewport(value) {
   const [width, height] = Array.isArray(value) ? value : [value?.width, value?.height];
   const ok = (/** @type {any} */ n) => Number.isInteger(n) && n >= 320 && n <= 3840;
   if (!ok(width) || !ok(height)) throw new ScriptError('"viewport" is [width, height] in CSS pixels, e.g. [1440, 900].');
@@ -152,9 +179,10 @@ function parseZoom(value, where) {
  * @param {any} step
  * @param {number} n its position, for messages
  * @param {Zoom} zoom the script's default
+ * @param {{ width: number, height: number }} viewport
  * @returns {NamedStep}
  */
-function parseStep(step, n, zoom) {
+function parseStep(step, n, zoom, viewport) {
   const where = `Step ${n}`;
   if (!step || typeof step !== 'object' || Array.isArray(step)) throw new ScriptError(`${where} should look like { "click": "text=Sign in" }.`);
   const keys = Object.keys(step);
@@ -167,14 +195,16 @@ function parseStep(step, n, zoom) {
   const [action] = actions;
   const allowed = /** @type {Record<string, string[]>} */ (OPTIONS)[action];
   for (const key of keys) {
-    if (key !== action && !allowed.includes(key)) throw new ScriptError(`${where}: "${action}" doesn't take "${key}"${allowed.length ? ` (it takes ${allowed.join(', ')})` : ''}.`);
+    if (key !== action && !allowed.includes(key)) throw new ScriptError(`${where}: "${action}" doesn't take "${printable(key)}"${allowed.length ? ` (it takes ${allowed.join(', ')})` : ''}.`);
   }
   const value = step[action];
   const pause = (/** @type {number} */ fallback) => {
     if (step.pause === undefined) return fallback;
-    if (typeof step.pause !== 'number' || step.pause < 0) throw new ScriptError(`${where}: "pause" is milliseconds to wait afterwards.`);
+    if (!isMs(step.pause, MINUTE)) throw new ScriptError(`${where}: "pause" is milliseconds to wait afterwards, up to 60000 (a minute).`);
     return step.pause;
   };
+  // What the terminal shows for the step, so it can't carry escape codes.
+  const line = (/** @type {string} */ text) => printable(text);
   const stepZoom = step.zoom === undefined ? zoom : parseZoom(step.zoom, where);
   const target = (/** @type {string} */ what) => {
     if (typeof value !== 'string' || !value.trim()) throw new ScriptError(`${where}: "${action}" needs ${what}, e.g. "text=Sign in" or "#submit".`);
@@ -183,37 +213,54 @@ function parseStep(step, n, zoom) {
 
   switch (action) {
     case 'click':
-      return { kind: 'click', target: target('an element'), zoom: stepZoom, pause: pause(600), line: `click ${value}` };
+      return { kind: 'click', target: target('an element'), zoom: stepZoom, pause: pause(600), line: line(`click ${value}`) };
     case 'hover':
-      return { kind: 'hover', target: target('an element'), zoom: stepZoom, pause: pause(700), line: `hover ${value}` };
+      return { kind: 'hover', target: target('an element'), zoom: stepZoom, pause: pause(700), line: line(`hover ${value}`) };
     case 'type': {
       if (typeof value !== 'string') throw new ScriptError(`${where}: "type" is the text to type.`);
       if (step.into !== undefined && (typeof step.into !== 'string' || !step.into.trim())) throw new ScriptError(`${where}: "into" is the field to type into, e.g. "input[name=email]".`);
       const delay = step.delay ?? 65;
-      if (typeof delay !== 'number' || delay < 0) throw new ScriptError(`${where}: "delay" is milliseconds between keys.`);
-      return { kind: 'type', text: value, into: step.into ?? null, delay, zoom: stepZoom, pause: pause(500), line: `type "${value}"${step.into ? ` into ${step.into}` : ''}` };
+      if (!isMs(delay, 5_000)) throw new ScriptError(`${where}: "delay" is milliseconds between keys, up to 5000.`);
+      return { kind: 'type', text: value, into: step.into ?? null, delay, zoom: stepZoom, pause: pause(500), line: line(`type "${value}"${step.into ? ` into ${step.into}` : ''}`) };
     }
     case 'press':
       if (typeof value !== 'string' || !value) throw new ScriptError(`${where}: "press" is a key, e.g. "Enter", "Tab" or "Meta+K".`);
-      return { kind: 'press', key: value, pause: pause(400), line: `press ${value}` };
+      try {
+        parseKey(value); // checked now, so a typo stops the run before the browser starts, not half way through
+      } catch (error) {
+        throw new ScriptError(`${where}: ${printable(error instanceof Error ? error.message : error)}`);
+      }
+      return { kind: 'press', key: value, pause: pause(400), line: line(`press ${value}`) };
     case 'scroll':
-      if (typeof value === 'number') return { kind: 'scroll', by: value, to: null, pause: pause(300), line: `scroll ${value > 0 ? 'down' : 'up'} ${Math.abs(value)}px` };
-      if (typeof value === 'string' && value.trim()) return { kind: 'scroll', by: null, to: value.trim(), pause: pause(300), line: `scroll to ${value}` };
+      if (typeof value === 'number' && Number.isFinite(value)) return { kind: 'scroll', by: value, to: null, pause: pause(300), line: `scroll ${value > 0 ? 'down' : 'up'} ${Math.abs(value)}px` };
+      if (typeof value === 'string' && value.trim()) return { kind: 'scroll', by: null, to: value.trim(), pause: pause(300), line: line(`scroll to ${value}`) };
       throw new ScriptError(`${where}: "scroll" is pixels (600 down, -600 up), "top", "bottom", or an element to bring into view.`);
     case 'wait':
-      if (typeof value === 'number' && value >= 0) return { kind: 'wait', ms: value, line: `wait ${value} ms` };
+      if (typeof value === 'number') {
+        if (!isMs(value, MINUTE)) throw new ScriptError(`${where}: "wait" is milliseconds, up to 60000 (a minute). To wait for something to appear, give its selector.`);
+        return { kind: 'wait', ms: value, line: `wait ${value} ms` };
+      }
       if (typeof value === 'string' && value.trim()) {
         const timeout = step.timeout ?? 10_000;
-        if (typeof timeout !== 'number' || timeout <= 0) throw new ScriptError(`${where}: "timeout" is milliseconds.`);
-        return { kind: 'waitFor', target: value.trim(), timeout, line: `wait for ${value}` };
+        if (!isMs(timeout, 10 * MINUTE) || timeout === 0) throw new ScriptError(`${where}: "timeout" is milliseconds, up to 600000 (ten minutes).`);
+        return { kind: 'waitFor', target: value.trim(), timeout, line: line(`wait for ${value}`) };
       }
       throw new ScriptError(`${where}: "wait" is milliseconds, or an element to wait for.`);
-    case 'open':
+    case 'open': {
       if (typeof value !== 'string' || !value.trim()) throw new ScriptError(`${where}: "open" is a web address or a path on the same site.`);
-      return { kind: 'open', url: value.trim(), line: `open ${value}` };
-    case 'move':
-      if (!Array.isArray(value) || value.length !== 2 || !value.every((n) => typeof n === 'number')) throw new ScriptError(`${where}: "move" is [x, y] in the page, e.g. [720, 450].`);
+      const url = value.trim();
+      // Web pages only: a file: link would put a file from this computer in the video, and javascript: runs code.
+      const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(url)?.[1].toLowerCase();
+      if (scheme && scheme !== 'http' && scheme !== 'https') throw new ScriptError(`${where}: "open" is a web address (http or https) or a path on the same site, not a ${printable(scheme)}: link.`);
+      return { kind: 'open', url, line: line(`open ${url}`) };
+    }
+    case 'move': {
+      const inside = (/** @type {unknown} */ n, /** @type {number} */ max) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= max;
+      if (!Array.isArray(value) || value.length !== 2 || !inside(value[0], viewport.width) || !inside(value[1], viewport.height)) {
+        throw new ScriptError(`${where}: "move" is [x, y] in the page, inside the ${viewport.width}×${viewport.height} viewport, e.g. [720, 450].`);
+      }
       return { kind: 'move', to: /** @type {[number, number]} */ (value), pause: pause(300), line: `move to ${value.join(', ')}` };
+    }
     default:
       throw new ScriptError(`${where}: unknown action "${action}".`);
   }

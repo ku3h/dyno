@@ -5,10 +5,10 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { doctor } from '../src/doctor.js';
-import { dim, duration, fail, heading, note, ok, size } from '../src/log.js';
+import { dim, duration, fail, heading, note, ok, printable, size } from '../src/log.js';
 import { record } from '../src/record.js';
 import { render } from '../src/render.js';
-import { loadScript, ScriptError } from '../src/script.js';
+import { loadScript, parseViewport, ScriptError } from '../src/script.js';
 import { makeTrack } from '../src/track.js';
 
 const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
@@ -87,7 +87,8 @@ try {
 } catch (error) {
   // Plain message by default; DYNO_DEBUG=1 shows where it came from.
   if (process.stdout.isTTY) process.stdout.write('\r\x1b[K');
-  fail(error instanceof Error ? error.message : String(error));
+  // The message can quote a script, a page or the browser, so it's made safe to print.
+  fail(printable(error instanceof Error ? error.message : error));
   if (process.env.DYNO_DEBUG && error instanceof Error && !(error instanceof ScriptError)) console.error(error.stack);
   process.exitCode = 1;
 }
@@ -150,8 +151,13 @@ async function recordCommand() {
   }
   if (values.size) {
     const match = values.size.match(/^(\d+)x(\d+)$/);
-    if (!match) throw new ScriptError('--size is <width>x<height>, e.g. 1440x900.');
-    script.viewport = { width: Number(match[1]), height: Number(match[2]) };
+    const problem = '--size is <width>x<height>, each from 320 to 3840, e.g. 1440x900.';
+    if (!match) throw new ScriptError(problem);
+    try {
+      script.viewport = parseViewport([Number(match[1]), Number(match[2])]);
+    } catch {
+      throw new ScriptError(problem);
+    }
   }
   if (values.zoom === false) for (const step of script.steps) if ('zoom' in step) step.zoom = false;
   const { fps, frame, bitrate } = videoOptions({ fps: script.fps, frame: script.frame });

@@ -25,6 +25,16 @@ export const warn = (message) => console.log(`  ${yellow('!')} ${message}`);
 /** @param {string} message */
 export const fail = (message) => console.error(`  ${red('✗')} ${message}`);
 
+/**
+ * Text made safe to print: a script or a page could hold escape codes, which a terminal acts on instead of
+ * showing (ESC [2J clears the screen, ESC ]52 writes to the clipboard, U+202E reverses what follows).
+ * @param {unknown} text
+ */
+export const printable = (text) =>
+  String(text)
+    .replace(/[\t\n\v\f\r]/g, ' ')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '');
+
 /** @param {string} title */
 export const heading = (title) => console.log(`\n  ${bold(title)}\n`);
 
