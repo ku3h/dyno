@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 // @ts-check
+import { rmSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { onStop } from '../src/cleanup.js';
 import { doctor } from '../src/doctor.js';
 import { dim, duration, fail, heading, note, ok, printable, size } from '../src/log.js';
 import { record } from '../src/record.js';
@@ -169,6 +171,8 @@ async function recordCommand() {
     const poster = values.poster ? output.replace(/\.mp4$/i, '') + '.png' : null;
     heading(`dyno record ${shown(script.file)} ${dim(`(${theme})`)}`);
     const dir = await mkdtemp(join(tmpdir(), 'dyno-capture-'));
+    // Stopped part way, the capture is no use, even with --keep: it has no timeline yet.
+    const forget = onStop(() => rmSync(dir, { recursive: true, force: true }));
     try {
       const started = Date.now();
       const timeline = await record(script, { theme, dir, chrome: values.chrome, onStep: (line, n, of) => note(`${dim(`${n}/${of}`)} ${line}`) });
@@ -183,6 +187,7 @@ async function recordCommand() {
       if (values.keep) note(`Capture kept in ${dir} (dyno render ${dir})`);
     } finally {
       if (!values.keep) await rm(dir, { recursive: true, force: true });
+      forget();
     }
   }
   console.log('');

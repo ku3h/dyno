@@ -3,13 +3,17 @@
 // the ways a recording can go wrong part way. The tests that need a browser are skipped without one (and with
 // DYNO_SKIP_E2E=1), like the end-to-end test.
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { request } from 'node:http';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { createServer, request } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
+import { Connection } from '../src/cdp.js';
+import { findChrome } from '../src/chrome.js';
+import { record } from '../src/record.js';
 import { parseScript, ScriptError } from '../src/script.js';
 import { startServer } from '../src/server.js';
 
@@ -27,6 +31,14 @@ const accepts = (/** @type {any} */ raw) => parseScript(raw, here);
 const UNPRINTABLE = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/;
 /** What JSON gives for a number too big to hold: 1e400 reads as Infinity. */
 const HUGE = JSON.parse('1e400');
+
+/** @type {string | false} */
+let noBrowser = process.env.DYNO_SKIP_E2E ? 'DYNO_SKIP_E2E is set' : false;
+try {
+  if (!noBrowser) findChrome();
+} catch {
+  noBrowser = 'no Chrome, Chromium, Edge or Brave found';
+}
 
 /** Run the dyno command; resolves with its exit code and what it printed. */
 async function dyno(/** @type {string[]} */ args, /** @type {Record<string, string>} */ env = {}) {
@@ -178,6 +190,91 @@ test('the local server serves only its own folder, to its own pages', async () =
     assert.equal(posted, 1);
   } finally {
     await server.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('gives up on a browser that stops answering, instead of waiting forever', async () => {
+  const silent = { addEventListener() {}, send() {}, close() {} };
+  const connection = new Connection(/** @type {any} */ (silent), { timeout: 50 });
+  await assert.rejects(connection.send('Runtime.evaluate', {}), /didn't answer Runtime\.evaluate/);
+});
+
+/** A small site for the browser tests. @param {Record<string, string>} files */
+async function site(files) {
+  const dir = await mkdtemp(join(tmpdir(), 'dyno-hostile-site-'));
+  await mkdir(join(dir, 'site'));
+  for (const [name, text] of Object.entries(files)) await writeFile(join(dir, 'site', name), text);
+  return dir;
+}
+
+test('answers a page\'s dialogs, so a recording never hangs on one', { skip: noBrowser, timeout: 45_000 }, async () => {
+  const dir = await site({
+    'index.html': `<!doctype html><title>Dialogs</title>
+      <button id="go" onclick="alert('hello'); out.textContent = confirm('Sure?') ? 'yes' : 'no'">Go</button><p id="out"></p>`,
+  });
+  try {
+    const script = await parseScript({ url: './site', viewport: [800, 500], delay: 0, steps: [{ click: '#go', pause: 100 }, { wait: 'text=yes', timeout: 5000 }] }, join(dir, 'dialogs.json'));
+    const timeline = await record(script, { theme: 'light', dir: join(dir, 'capture'), onStep: () => undefined });
+    assert.equal(timeline.steps.length, 2, 'both steps ran: the dialogs were answered, and OK was pressed');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('reports a page too slow to load instead of crashing', { skip: noBrowser, timeout: 45_000 }, async () => {
+  // The page answers after the load timeout: the timeout used to fire with nothing listening, which ends Node.
+  const slow = createServer((_req, res) => setTimeout(() => res.end('<!doctype html><title>Slow</title>'), 2_500));
+  slow.listen(0, '127.0.0.1');
+  await once(slow, 'listening');
+  const address = slow.address();
+  assert.ok(address && typeof address === 'object');
+  const dir = await mkdtemp(join(tmpdir(), 'dyno-slow-'));
+  try {
+    const { Page } = await import('../src/page.js');
+    const { launch } = await import('../src/chrome.js');
+    const browser = await launch({ width: 800, height: 500, scale: 1 });
+    try {
+      const connection = await Connection.open(browser.wsUrl);
+      const page = await Page.open(connection, { width: 800, height: 500, scale: 1 });
+      await assert.rejects(page.goto(`http://127.0.0.1:${address.port}/`, { timeout: 1_000 }), /didn't finish loading within 1 s/);
+      // Give a stray timer the chance to go off: the test fails here if it ended the process.
+      await new Promise((done) => setTimeout(done, 2_000));
+      connection.close();
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    slow.closeAllConnections();
+    slow.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('cleans up after itself when stopped part way', { skip: noBrowser || (process.platform === 'win32' && 'stop signals work differently on Windows'), timeout: 90_000 }, async () => {
+  const dir = await site({ 'index.html': '<!doctype html><title>Wait</title><h1>Waiting</h1>' });
+  try {
+    const script = join(dir, 'slow.json');
+    await writeFile(script, JSON.stringify({ url: './site', viewport: [800, 500], delay: 0, steps: [{ wait: 30_000 }] }));
+    for (const [signal, code] of /** @type {const} */ ([['SIGINT', 130], ['SIGTERM', 143]])) {
+      const temp = join(dir, `tmp-${signal}`);
+      await mkdir(temp);
+      const child = spawn(process.execPath, [BIN, 'record', script, '-o', join(dir, 'out.mp4')], { env: { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp, NO_COLOR: '1' } });
+      let output = '';
+      child.stdout.on('data', (chunk) => (output += chunk));
+      child.stderr.on('data', (chunk) => (output += chunk));
+      const exited = new Promise((done) => child.once('exit', (exitCode, exitSignal) => done({ exitCode, exitSignal })));
+      for (let i = 0; i < 200 && !output.includes('1/1'); i++) await new Promise((done) => setTimeout(done, 100));
+      assert.match(output, /1\/1/, 'the recording started');
+      await new Promise((done) => setTimeout(done, 500));
+      child.kill(signal);
+      const result = await Promise.race([exited, new Promise((done) => setTimeout(() => done('still running'), 15_000))]);
+      assert.deepEqual(result, { exitCode: code, exitSignal: null }, `after ${signal}: ${output}`);
+      const { stdout } = await promisify(execFile)('ps', ['-axo', 'command']);
+      assert.ok(!stdout.includes(temp), `a browser is still running with its profile in ${temp}`);
+      assert.deepEqual(await readdir(temp), [], `left behind after ${signal}`);
+    }
+  } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });

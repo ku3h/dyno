@@ -1,9 +1,11 @@
 // @ts-check
-import { writeFile } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
+import { rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Connection } from './cdp.js';
 import { launch } from './chrome.js';
+import { onStop } from './cleanup.js';
 import { writeMp4 } from './mp4.js';
 import { Page } from './page.js';
 import { readBody, reply, startServer } from './server.js';
@@ -96,7 +98,19 @@ export async function render({ dir, timeline, output, fps, frame, bitrate, poste
 
     const { meta, avcC, samples } = unpack(packed);
     const parts = writeMp4({ ...size, fps, avcC, samples, colour: meta.colour });
-    await writeFile(output, Buffer.concat(parts));
+    // Written beside the output, then renamed into place: stopped or failing part way, the last good video
+    // stays as it was instead of becoming half a file. The parts go out one after another, never joined.
+    const partial = `${output}.part`;
+    const forget = onStop(() => rmSync(partial, { force: true }));
+    try {
+      await writeFile(partial, parts);
+      await rename(partial, output);
+    } catch (error) {
+      await rm(partial, { force: true });
+      throw error;
+    } finally {
+      forget();
+    }
     if (poster && posterBytes) await writeFile(poster, posterBytes);
     return { ...size, frames: samples.length, bytes: parts.reduce((n, p) => n + p.length, 0), codec: meta.codec };
   } finally {
@@ -121,3 +135,4 @@ export function unpack(packed) {
   const samples = meta.sizes.map((/** @type {number} */ size, /** @type {number} */ i) => ({ data: packed.subarray(at, (at += size)), key: keys.has(i) }));
   return { meta, avcC, samples };
 }
+

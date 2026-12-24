@@ -1,9 +1,10 @@
 // @ts-check
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
+import { onStop } from './cleanup.js';
 
 const MAC = [
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -44,6 +45,11 @@ export function findChrome(override = process.env.DYNO_CHROME) {
   return found;
 }
 
+/** Wait without giving way to anything else, for the moment a stop signal leaves. @param {number} ms */
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 /**
  * Start a headless browser for one recording, with its own throwaway profile and a window the size of the
  * viewport. The screen's pixel density is forced (not just emulated) so captured frames come back at full
@@ -73,9 +79,16 @@ export async function launch({ chrome, width, height, scale }) {
     'about:blank',
   ];
   const child = spawn(executable, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  // Stopped part way, Dyno has no time to wait for a polite exit: end the browser at once (its helper
+  // processes go with it), then delete the profile.
+  const forget = onStop(() => {
+    child.kill('SIGKILL');
+    sleepSync(300);
+    rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+  });
 
   /** @type {string} */
-  const wsUrl = await new Promise((resolve, reject) => {
+  const wsUrl = await new Promise((/** @type {(url: string) => void} */ resolve, reject) => {
     let log = '';
     const timer = setTimeout(() => fail(new Error(`The browser didn't start within 20 s.\n${log}`)), 20_000);
     /** @param {Error} error */
@@ -93,6 +106,12 @@ export async function launch({ chrome, width, height, scale }) {
     });
     child.once('error', fail);
     child.once('exit', (code) => fail(new Error(`The browser quit (code ${code}) before it was ready.\n${log}`)));
+  }).catch(async (error) => {
+    // A browser that never got ready is still ours to quit, and its profile ours to delete.
+    child.kill('SIGKILL');
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    forget();
+    throw error;
   });
 
   return {
@@ -106,6 +125,7 @@ export async function launch({ chrome, width, height, scale }) {
         await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 5_000))]);
       }
       await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      forget();
     },
   };
 }

@@ -32,6 +32,11 @@ export class Page extends Session {
     });
     this.on('Network.loadingFinished', settle);
     this.on('Network.loadingFailed', settle);
+    // An alert, confirm or prompt stops the page until someone answers it, and the video never shows it, so
+    // press OK, as the person in the demo would. Unanswered, the recording would wait forever.
+    this.on('Page.javascriptDialogOpening', () => {
+      this.send('Page.handleJavaScriptDialog', { accept: true }).catch(() => undefined);
+    });
   }
 
   /**
@@ -57,12 +62,16 @@ export class Page extends Session {
    */
   async goto(url, { timeout = 30_000 } = {}) {
     const loaded = this.once('Page.loadEventFired', { timeout });
+    // A slow server can keep Page.navigate waiting past the timeout. Handled here, the timeout's rejection
+    // waits for the await below instead of going off with nothing listening, which would end Node.
+    loaded.catch(() => undefined);
     const { errorText } = await this.send('Page.navigate', { url });
-    if (errorText) {
-      loaded.catch(() => undefined);
-      throw new Error(`Couldn't open ${url} (${errorText}). Is the site running?`);
+    if (errorText) throw new Error(`Couldn't open ${url} (${errorText}). Is the site running?`);
+    try {
+      await loaded;
+    } catch {
+      throw new Error(`Couldn't open ${url}: it didn't finish loading within ${timeout / 1000} s.`);
     }
-    await loaded;
     await this.idle();
   }
 

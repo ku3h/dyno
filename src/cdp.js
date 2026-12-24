@@ -5,7 +5,7 @@
  * flatten: true), and every message for that tab carries its session id.
  */
 
-/** @typedef {{ resolve: (value: any) => void, reject: (error: Error) => void, method: string }} Pending */
+/** @typedef {{ resolve: (value: any) => void, reject: (error: Error) => void, method: string, timer: ReturnType<typeof setTimeout> }} Pending */
 
 export class Connection {
   /** @type {WebSocket} */
@@ -16,22 +16,28 @@ export class Connection {
   /** @type {Map<string, Set<(params: any) => void>>} */
   #listeners = new Map();
   #closed = false;
+  #timeout;
 
-  /** @param {WebSocket} ws */
-  constructor(ws) {
+  /**
+   * @param {WebSocket} ws
+   * @param {{ timeout?: number }} [options] how long to wait for any one answer, in ms. Every call Dyno makes is
+   *   quick, so one that takes a minute never comes back: a page stuck in a loop blocks the browser's answers.
+   */
+  constructor(ws, { timeout = 60_000 } = {}) {
     this.#ws = ws;
+    this.#timeout = timeout;
     ws.addEventListener('message', (event) => this.#receive(event));
     ws.addEventListener('close', () => this.#shut());
   }
 
-  /** @param {string} url the browser's ws:// endpoint */
-  static async open(url) {
+  /** @param {string} url the browser's ws:// endpoint @param {{ timeout?: number }} [options] */
+  static async open(url, options) {
     const ws = new WebSocket(url);
     await new Promise((resolve, reject) => {
       ws.addEventListener('open', resolve, { once: true });
       ws.addEventListener('error', () => reject(new Error(`Could not connect to the browser at ${url}`)), { once: true });
     });
-    return new Connection(ws);
+    return new Connection(ws, options);
   }
 
   /** @param {MessageEvent} event */
@@ -41,6 +47,7 @@ export class Connection {
       const pending = this.#pending.get(message.id);
       if (!pending) return;
       this.#pending.delete(message.id);
+      clearTimeout(pending.timer);
       if (message.error) {
         const detail = message.error.data ? ` (${message.error.data})` : '';
         pending.reject(new Error(`${pending.method} failed: ${message.error.message}${detail}`));
@@ -55,7 +62,10 @@ export class Connection {
 
   #shut() {
     this.#closed = true;
-    for (const pending of this.#pending.values()) pending.reject(new Error(`The browser closed the connection during ${pending.method}`));
+    for (const pending of this.#pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error(`The browser closed the connection during ${pending.method}`));
+    }
     this.#pending.clear();
   }
 
@@ -70,7 +80,11 @@ export class Connection {
     if (this.#closed) return Promise.reject(new Error(`The browser is closed (${method})`));
     const id = ++this.#nextId;
     return new Promise((resolve, reject) => {
-      this.#pending.set(id, { resolve, reject, method });
+      const timer = setTimeout(() => {
+        this.#pending.delete(id);
+        reject(new Error(`The browser didn't answer ${method} within ${this.#timeout / 1000} s. A page stuck in a loop can do that.`));
+      }, this.#timeout);
+      this.#pending.set(id, { resolve, reject, method, timer });
       this.#ws.send(JSON.stringify(sessionId ? { id, method, params, sessionId } : { id, method, params }));
     });
   }
