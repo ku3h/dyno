@@ -1,5 +1,7 @@
 # Dyno
 
+[![CI](https://github.com/ku3h/dyno/actions/workflows/ci.yml/badge.svg)](https://github.com/ku3h/dyno/actions/workflows/ci.yml)
+
 Polished demo videos of your web app, from a short script.
 
 <p>
@@ -156,7 +158,7 @@ src/render.js        runs the compositor and collects the video
 src/mp4.js           the MP4 writer
 ```
 
-Run the tests with `npm test`. One of them records and renders a real clip, and it's skipped if no browser is installed.
+Run the tests with `npm test`. One of them records and renders a real clip, and it's skipped if no browser is installed. GitHub Actions runs the rest on Node 22, 24 and 26 for every push.
 
 ## Limitations
 
